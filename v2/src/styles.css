@@ -469,3 +469,28 @@ form>.primary-btn{margin-top:24px}
 .settlement-player-figures strong{font-size:15px;font-weight:850;font-variant-numeric:tabular-nums}
 .settlement-player-figures small{font-size:10px;color:#969eb0}
 @media(max-width:360px){.cashout-result{max-width:59%}.cashout-breakdown-line strong{font-size:11px!important}.settlement-player-result{grid-template-columns:1fr 1.13fr}.settlement-player-figures strong{font-size:13px}.seat-profiles-manager{padding:9px 8px}}
+
+/* Keep figures readable on small screens and at increased text sizes. */
+.learn-link{display:block;width:fit-content;margin:0 auto 12px;padding:12px;color:#b6c9ff;font-size:14px}
+.header-meta,.auth-view .intro-label{color:#a0a3b4}
+:focus-visible{outline:3px solid #9abaff;outline-offset:3px}
+.header .text-link,.ledger-link,.recount-action,.sheet-head button{min-height:40px}
+.guest-game-title,.page-title h1,.guest-person>span:nth-child(2),.guest-person-heading h2,.settlement-player-name strong,.transfer-row strong,.game-row strong{overflow-wrap:anywhere;white-space:normal}
+.hero-amount,.guest-buyin-amount,.hero-grid strong,.guest-summary-grid strong,.player-main span,.cashout-breakdown-line strong,.settlement-player-figures span,.settlement-player-figures strong,.summary-card strong,.quick-amounts button{white-space:normal;overflow-wrap:anywhere;min-width:0;font-variant-numeric:tabular-nums}
+.hero-amount,.guest-buyin-amount{font-size:clamp(29px,8vw,46px);flex-wrap:wrap}
+.hero-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto}
+.hero-grid strong{font-size:clamp(13px,3.5vw,16px)}
+.hero-grid>div,.guest-summary-grid>div,.guest-person-heading>div,.player-side,.form-grid>div{min-width:0}
+.sheet input,.sheet select,.auth-view input{font-size:16px}
+.sheet input.amount-input{font-size:26px}
+body:has(.sheet-backdrop){overflow:hidden}
+@media(max-width:360px){
+ .hero-grid{grid-template-columns:1fr 1fr}
+ .hero-grid>div:last-child{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between}
+ .hero-grid>div:last-child small{margin:0}
+ .guest-game-top,.section-head{flex-wrap:wrap;gap:8px}
+ .header .text-link{font-size:12px}
+}
+@media(prefers-reduced-motion:reduce){
+ *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+}

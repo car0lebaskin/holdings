@@ -38,3 +38,18 @@ test('cash-out is displayed separately from net result, including a zero payout'
  assert.ok(txt.includes('Alex: In RM 100.00 · Out RM 200.00 · Net +RM 100.00'));
  assert.ok(txt.includes('Blair: In RM 100.00 · Out RM 0.00 · Net -RM 100.00'));
 });
+
+import {toCents} from '../src/lib/money.mjs';
+test('decimal amounts distinguish blanks from explicit zero and reject ambiguous values',()=>{
+  for(const text of ['', ' ', '1e3', '2.123', '-1', '0x10','900719925474099.22']) assert.equal(toCents(text),null);
+  for(const [text, cents] of [['0',0],['.05',5],['1.1',110],['19.99',1999]]) assert.equal(toCents(text),cents);
+});
+test('neither a short nor an overpaid bank publishes partial instructions',()=>{
+  for(const payout of [3000,7000]){
+    const result=calculateSettlement(seats.slice(0,2),[row('a','buyin',10000),row('b','buyin',10000),row('a','cashout',15000),row('b','cashout',payout)]);
+    assert.deepEqual(result.transfers,[]);
+    const text=exportSummary({started_at:0},result);
+    assert.match(text,/Reconcile/);
+    assert.doesNotMatch(text,/ pays |No transfers required/);
+  }
+});

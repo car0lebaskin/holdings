@@ -1,3 +1,4 @@
+import {toCents} from './lib/money.mjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {SignaturePad} from './components/SignaturePad';
 import {Standings} from './components/Standings';
@@ -33,8 +34,7 @@ type SettledPlayer={id:string;name:string;buyin:number;cashout:number|null;net:n
 const initials=(name:string)=>name.trim().split(/\s+/).slice(0,2).map(part=>part[0]?.toUpperCase()||'').join('')||'?';
 const fmt=(cents:number,currency:string)=>currency+' '+(cents/100).toLocaleString('en-MY',{minimumFractionDigits:2,maximumFractionDigits:2});
 const short=(token:string)=>token.slice(0,8).toUpperCase();
-const errMsg=(e:unknown)=>e instanceof Error?e.message:String(e);
-const toCents=(input:string)=>{const n=Number(input);if(!Number.isFinite(n)||n<0||Math.round(n*100)!==n*100 && Math.abs(Math.round(n*100)-n*100)>0.00001)return null;return Math.round(n*100)};
+const errMsg=(e:unknown)=>typeof e==='object'&&e&&'message' in e?String(e.message):String(e);
 function avatarUrl(path:string|null){if(!db||!path)return '';return db.storage.from('holdings-avatars').getPublicUrl(path).data.publicUrl;}
 function Avatar({name,path,onClick}: {name:string;path?:string|null;onClick?:()=>void}){
  const src=avatarUrl(path||null);return <button className={'avatar '+(onClick?'avatar-edit':'')} type="button" title={onClick?'Change player photo':name} onClick={onClick} disabled={!onClick}><span>{initials(name)}</span>{src&&<img src={src} alt="" loading="lazy" onError={e=>{e.currentTarget.style.display='none'}}/>}{onClick&&<span className="avatar-camera"><Camera size={10}/></span>}</button>;
@@ -60,7 +60,7 @@ function App(){
  const [seats,setSeats]=useState<Seat[]>([]);
  const [ledger,setLedger]=useState<Ledger[]>([]);
  const [guest,setGuest]=useState<GuestSnapshot|null>(null);
- const [guestToken,setGuestToken]=useState('');
+ const [guestToken,setGuestToken]=useState(()=>location.hash.match(/^#join=([a-f0-9]{36})$/)?.[1]||'');
  const [guestSelectedSeat,setGuestSelectedSeat]=useState('');
  const [guestShowTable,setGuestShowTable]=useState(false);
  const [demoMode,setDemoMode]=useState(false);
@@ -98,6 +98,8 @@ function App(){
  const touchPoint=useRef<{x:number;y:number}|null>(null);
  const homeTouch=useRef<{x:number;y:number}|null>(null);
  const homeSwipeConsumed=useRef(false);
+ const tableRequest=useRef(0);
+ const guestRequest=useRef(0);
  const busy=useRef(false);
  const syncingRef=useRef(false);
  const seatOpRef=useRef<string|null>(null);
@@ -111,18 +113,49 @@ function App(){
  const removedGames=games.filter(g=>!!g.deleted_at&&g.status==='closed');
  const currentLedger=isGuest?(guest?.transactions||[]):ledger;
  const sums=useMemo(()=>pool(currentLedger),[currentLedger]);
- const settlement=calculateSettlement(activeSeats,currentLedger);
- const summaryText=exportSummary({title:game?.title||guest?.game.title||'Game',currency:curr,stakes:game?.stakes||guest?.game.stakes||'',status:game?.status||guest?.game.status||'live',started_at:game?.started_at||guest?.game.started_at||new Date().toISOString()},settlement);
+ const settlement=useMemo(()=>calculateSettlement(activeSeats,currentLedger),[seats,guest,currentLedger]);
+ const summaryText=sheet.kind==='export'?exportSummary({title:game?.title||guest?.game.title||'Game',currency:curr,stakes:game?.stakes||guest?.game.stakes||'',status:game?.status||guest?.game.status||'live',started_at:game?.started_at||guest?.game.started_at||new Date().toISOString()},settlement):'';
  const noticeNow=(msg:string)=>{setNotice(msg);setTimeout(()=>setNotice(''),2500)};
  const fail=(e:unknown)=>{setError(errMsg(e));setLoading(false)};
 
  useEffect(()=>{
   if(!db){setInitializing(false);return}
   db.auth.getUser().then(({data})=>{setUser(data.user);setInitializing(false)}).catch(()=>setInitializing(false));
-  const {data:sub}=db.auth.onAuthStateChange((_event,session)=>setUser(session?.user||null));
+  const {data:sub}=db.auth.onAuthStateChange((event,session)=>{
+   setUser(session?.user||null);
+   if(event==='SIGNED_OUT')window.location.reload();
+  });
   return ()=>sub.subscription.unsubscribe();
  },[]);
- useEffect(()=>{const match=location.hash.match(/^#join=([a-f0-9]{36})$/);if(match)setGuestToken(match[1]);},[]);
+ useEffect(()=>{
+  const followInvite=()=>{
+   const token=location.hash.match(/^#join=([a-f0-9]{36})$/)?.[1]||'';
+   if(token===guestToken)return;
+   ++guestRequest.current;++tableRequest.current;
+   setSheet({kind:'none'});setGuest(null);setGuestToken(token);setGame(null);
+   setLoading(false);setError('');
+  };
+  window.addEventListener('hashchange',followInvite);
+  return ()=>window.removeEventListener('hashchange',followInvite);
+ },[guestToken]);
+ useEffect(()=>{
+  if(sheet.kind==='none')return;
+  const dialog=document.querySelector<HTMLElement>('.sheet');
+  const previous=document.activeElement as HTMLElement|null;
+  if(!dialog)return;
+  dialog.querySelector<HTMLButtonElement>('.sheet-head button')?.focus({preventScroll:true});
+  const onKey=(event:KeyboardEvent)=>{
+   if(event.key==='Escape'&&!busy.current){setSheet({kind:'none'});setError('');return}
+   if(event.key!=='Tab')return;
+   const focusable=Array.from(dialog.querySelectorAll<HTMLElement>('button:enabled,input:enabled,select:enabled,textarea:enabled,a[href],summary')).filter(el=>el.getClientRects().length);
+   const first=focusable[0],last=focusable.at(-1);
+   if(first&&last&&(event.shiftKey?document.activeElement===first:document.activeElement===last)){
+    event.preventDefault();(event.shiftKey?last:first).focus();
+   }
+  };
+  document.addEventListener('keydown',onKey);
+  return ()=>{document.removeEventListener('keydown',onKey);previous?.focus({preventScroll:true})};
+ },[sheet.kind]);
  useEffect(()=>{if(user){void refreshHome()}},[user?.id]);
  useEffect(()=>{if(guestToken){void openGuest(guestToken)}},[guestToken]);
  useEffect(()=>{
@@ -212,6 +245,7 @@ function App(){
   },[]);
 
  function startDemo(){
+  ++guestRequest.current;
   const now=new Date().toISOString();
   setDemoMode(true);setGuestToken('');setGame(null);setTab('table');setGuestSelectedSeat('');setGuestShowTable(false);
   setGuest({game:{id:'preview',title:'Friday Cash Game',stakes:'1 / 2',currency:'RM',status:'live',started_at:now},
@@ -299,14 +333,19 @@ function App(){
  async function openGame(item:Game){
   if(!db||!user)return;
   setGuest(null);setGuestToken('');history.replaceState(null,'',location.pathname);
-  setGame(item);setTab('table');setLoading(true);setError('');
+  const request=++tableRequest.current;
+  ++guestRequest.current;
+  setTab('table');setLoading(true);setError('');
   try{
    const [s,l]=await Promise.all([db.from('holdings_seats').select('*').eq('game_id',item.id).order('created_at'),db.from('holdings_ledger').select('*').eq('game_id',item.id).order('created_at')]);
-   if(s.error)throw s.error;if(l.error)throw l.error;setSeats(s.data as Seat[]);setLedger(l.data as Ledger[]);
-  }catch(e){fail(e)}finally{setLoading(false)}
+   if(request!==tableRequest.current)return;
+   if(s.error)throw s.error;if(l.error)throw l.error;
+   setSeats(s.data as Seat[]);setLedger(l.data as Ledger[]);setGame(item);
+  }catch(e){if(request===tableRequest.current)fail(e)}finally{if(request===tableRequest.current)setLoading(false)}
  }
  async function refreshGuest(token:string){
-  if(!db)return;const {data,error:e}=await db.rpc('holdings_guest_snapshot',{p_invite_token:token});
+  if(!db)return;const request=++guestRequest.current;const {data,error:e}=await db.rpc('holdings_guest_snapshot',{p_invite_token:token});
+  if(request!==guestRequest.current)return;
   if(e)throw e;if(!data){setGuest(null);throw new Error('Invite not found or no longer valid')}setGuest(data as GuestSnapshot);
    if((data as GuestSnapshot).scope==='player'&&(data as GuestSnapshot).players.length===1){setGuestSelectedSeat((data as GuestSnapshot).players[0].seat_id);setGuestShowTable(false)}
  }
@@ -316,7 +355,7 @@ function App(){
  }
  async function createGame(){
   if(!db||!user||busy.current)return;
-  const cents=toCents(buyin);if(cents===null){setError('Use a valid buy-in amount');return}
+  const cents=toCents(buyin);if(cents===null||cents===0){setError('Enter a buy-in greater than zero');return}
   busy.current=true;setLoading(true);setError('');
   try{
    const {data,error:e}=await db.from('holdings_games').insert({owner_id:user.id,title:title.trim()||'Cash game',stakes:stakes.trim(),currency:currency.trim()||'RM',default_buyin_cents:cents}).select('*').single();
@@ -389,11 +428,13 @@ function App(){
  }
  async function refreshPending(){
   if(!user||!game)return;
-  try{setPendingOps(await listPending(user.id,game.id))}
+  const request=tableRequest.current;
+  try{const pending=await listPending(user.id,game.id);if(request===tableRequest.current)setPendingOps(pending)}
   catch(e){setError('Offline storage error: '+errMsg(e))}
  }
  async function flushPending(){
   if(!db||!user||!game||syncingRef.current||!navigator.onLine)return;
+  const request=tableRequest.current;
   syncingRef.current=true;setQueueBusy(true);
   try{
    const operations=await listPending(user.id,game.id);
@@ -425,14 +466,14 @@ function App(){
       record.kind!==op.kind||Number(record.amount_cents)!==op.amountCents)
       throw new Error('Server record mismatch; cannot clear this pending entry');
      await deletePending(op.id);
-     setLedger(prev=>prev.some(t=>t.id===record!.id)?prev:[...prev,record!]);
+     if(request===tableRequest.current)setLedger(prev=>prev.some(t=>t.id===record!.id)?prev:[...prev,record!]);
     }catch(e){
      await updatePendingError(op,errMsg(e));
-     if(!navigator.onLine)break;
+     break; // Preserve order when an earlier entry has failed.
     }
    }
   }catch(e){setError('Pending sync error: '+errMsg(e))}
-  finally{syncingRef.current=false;setQueueBusy(false);await refreshPending()}
+  finally{syncingRef.current=false;setQueueBusy(false);if(request===tableRequest.current)await refreshPending()}
  }
  async function discardPending(id:string){
   if(!window.confirm('Discard this unsynced signed entry? This cannot be recovered from the server.'))return;
@@ -445,6 +486,9 @@ function App(){
   if(cents===null||(kind==='buyin'&&cents===0)){setError('Enter a valid amount');return}
   if(!signatureBlob){setError('Player signature is required');return}
   if(game.status==='closed'){setError('This game is closed');return}
+  if(kind==='cashout'&&pendingOps.some(op=>op.seatId===seatId&&op.kind==='buyin')){
+   setError('Sync the pending buy-in before recording this cash-out');return
+  }
   const otherCashout=ledger.some(x=>x.seat_id===seatId&&x.kind==='cashout'&&!x.voided_at)||
     pendingOps.some(x=>x.seatId===seatId&&x.kind==='cashout');
   const hasBuyin=ledger.some(x=>x.seat_id===seatId&&x.kind==='buyin'&&!x.voided_at);
@@ -599,16 +643,23 @@ function App(){
   else {await navigator.clipboard.writeText(msg+'\n'+url.toString());noticeNow('Invite link copied')}}
   catch(e){if((e as Error).name!=='AbortError')fail(e)}
  }
- function goHome(){setDemoMode(false);setGame(null);setGuest(null);setGuestToken('');setGuestSelectedSeat('');setGuestShowTable(false);history.replaceState(null,'',location.pathname);setSheet({kind:'none'});setTab('table');if(user)void refreshHome()}
- const seatBalances=activeSeats.map(s=>{const tx=sums.live.filter(t=>t.seat_id===s.id);const total=tx.filter(t=>t.kind==='buyin').reduce((n,t)=>n+Number(t.amount_cents),0);const cashout=tx.filter(t=>t.kind==='cashout').reduce((n,t)=>n+Number(t.amount_cents),0);return {...s,total,cashout,hasCashout:tx.some(t=>t.kind==='cashout'),count:tx.filter(t=>t.kind==='buyin').length}});
+ function goHome(){setLoading(false);++tableRequest.current;++guestRequest.current;setSeats([]);setLedger([]);setPendingOps([]);setError('');setDemoMode(false);setGame(null);setGuest(null);setGuestToken('');setGuestSelectedSeat('');setGuestShowTable(false);history.replaceState(null,'',location.pathname);setSheet({kind:'none'});setTab('table');if(user)void refreshHome()}
+ const seatBalances=activeSeats.map((seat,index)=>{
+  const player=settlement.players[index];
+  return {...seat,total:player.buyin,cashout:player.cashout??0,hasCashout:player.cashedOut,count:player.count};
+ });
  const closed=game?.status==='closed'||guest?.game.status==='closed';
  const titleText=game?.title||guest?.game.title||'';
  const avatarProfile=(s:typeof seatBalances[number])=>profiles.find(p=>p.id===s.profile_id)||null;
 
  return <><EdgeGlow/><div className="app-shell">
-  <header className="header"><div className="brand"><div className="brand-symbol">♠</div><span>Holdings</span></div><span className="header-meta">{active?'TABLE LEDGER':'PRIVATE POKER LEDGER'}</span></header>
-  {!db?<section className="empty-frame"><ShieldCheck size={32}/><h2>Preview configuration required</h2><p>Add Supabase project URL and publishable key in Vercel project environment variables.</p></section>:
-  initializing?<div className="loading-line"><LoaderCircle size={20} className="spin"/> Starting Holdings…</div>:
+  <header className="header"><div className="brand"><div className="brand-symbol">♠</div><span>Holdings</span></div>{isGuest?<button className="text-link" onClick={goHome}>{demoMode?'Exit demo':'Leave guest view'}</button>:<span className="header-meta">{active?'TABLE LEDGER':'PRIVATE POKER LEDGER'}</span>}</header>
+  {!db&&!demoMode?<section className="empty-frame"><ShieldCheck size={32}/><h2>Hosting unavailable</h2><p>This build has no connection to the game service.</p><button className="outline-wide" onClick={startDemo}>Explore a sample table</button></section>:
+  guestToken&&!guest?<section className="empty-frame">
+    <h2>{error?'Unable to open this invite':'Opening invitation…'}</h2>
+    {error&&<button className="outline-wide" onClick={()=>void openGuest(guestToken)}>Retry invite</button>}
+    <button className="text-link" onClick={goHome}>Leave guest view</button>
+  </section>:initializing?<div className="loading-line"><LoaderCircle size={20} className="spin"/> Starting Holdings…</div>:
   active?(isGuest&&(guest?.scope==='player'||!guestShowTable)&&guest?<GuestArrival snapshot={guest} selectedSeat={guestSelectedSeat}
     onSelect={setGuestSelectedSeat} onViewTable={()=>setGuestShowTable(true)}
     resolveAvatar={avatarUrl} demo={demoMode} scoped={guest.scope==='player'}/>:<>
@@ -623,7 +674,7 @@ function App(){
      {pendingOps.map(op=><div className="pending-item" key={op.id}>
       <div><strong>{op.kind==='buyin'?'Buy-in':'Cash-out'} · {fmt(op.amountCents,curr)}</strong>
        <small>{seats.find(s=>s.id===op.seatId)?.display_name_snapshot||'Player'} · {op.lastError||'Awaiting server confirmation'}</small></div>
-      <button type="button" onClick={()=>void discardPending(op.id)}>Discard</button>
+      <button type="button" disabled={queueBusy} onClick={()=>void discardPending(op.id)}>Discard</button>
      </div>)}
     </section>}
     <section className="hero"><div className="eyebrow blue-label">TOTAL BUY-INS</div><div className="hero-amount"><span>{curr}</span>{(sums.ins/100).toLocaleString('en-MY',{minimumFractionDigits:2,maximumFractionDigits:2})}</div><div className="hero-grid"><div><small>Chips in play</small><strong>{fmt(sums.onTable,curr)}</strong></div><div><small>Paid out</small><strong>{fmt(sums.outs,curr)}</strong></div><div><small>Players</small><strong>{activeSeats.length}</strong></div></div></section>
@@ -689,9 +740,9 @@ function App(){
       {!settlement.allOut?<div className="info-note"><ShieldCheck size={17}/> Settlement unlocks when every player with a buy-in has cashed out. {settlement.cashedOutCount} of {settlement.participants.length} complete.</div>:
        <>
         <div className="section-head"><h2>Who pays whom</h2></div>
-        {!settlement.transfers.length?<div className="empty-mini">No transfers needed.</div>:settlement.transfers.map((t,i)=>
+        {!settlement.ready?null:!settlement.transfers.length?<div className="empty-mini">No transfers needed.</div>:settlement.transfers.map((t,i)=>
           <div key={i} className="transfer-row"><div><strong>{t.from}</strong><span>pays</span><strong>{t.to}</strong></div><b>{fmt(t.amount,curr)}</b></div>)}
-        {settlement.discrepancy!==0&&<div className="reconcile-warning">Bank is {fmt(Math.abs(settlement.discrepancy),curr)} {settlement.discrepancy>0?'overpaid':'short'}. Transfers cannot fully reconcile until stacks are corrected.</div>}
+        {settlement.discrepancy!==0&&<div className="reconcile-warning">Cash-outs are {fmt(Math.abs(settlement.discrepancy),curr)} {settlement.discrepancy>0?'above':'below'} total buy-ins. Check the signed entries and correct the final stacks to see transfers.</div>}
         <button className="primary-btn" onClick={()=>setSheet({kind:'export'})}><FileText size={18}/> Export session summary</button>
         {game&&game.status==='live'&&<button className="outline-wide" disabled={!settlement.ready||loading||pendingOps.length>0} onClick={()=>setSheet({kind:'close'})}><Check size={18}/> Close game</button>}
         {game&&game.status==='closed'&&<div className="info-note"><Check size={17}/> Game closed. Results are saved in History.</div>}
@@ -699,7 +750,7 @@ function App(){
 
     </>}
     </div></main>
-  </>):!user?<div className="auth-view"><div className="intro-label">YOUR PRIVATE LEDGER</div><h1>Every chip.<br/>Accounted for.</h1><p>A cleaner way to run your home game. Record buy-ins, track results and let friends watch live.</p><form onSubmit={async e=>{e.preventDefault();if(!db)return;setLoading(true);setError('');const {error:e2}=await db.auth.signInWithOtp({email,options:{emailRedirectTo:location.origin+location.pathname}});setLoading(false);if(e2)setError(e2.message);else setEmailSent(true)}}><label>Email address</label><input type="email" value={email} onChange={e=>setEmail(e.target.value)} required autoComplete="email" placeholder="you@example.com"/><button className="primary-btn" disabled={loading}>{loading?'Sending…':emailSent?'Send another login link':'Sign in with email'} <ArrowRight size={17}/></button>{emailSent&&<div className="info-note"><Check size={17}/> Check your email for a secure sign-in link.</div>}</form><button className="outline-wide" type="button" onClick={startDemo}>Explore demo without signing in <ArrowRight size={17}/></button><p className="muted-detail">Demo uses sample data. Your existing Holdings records are not affected.</p>{!standalone&&<button type="button" className="install-cta" onClick={()=>void requestInstall()}><Smartphone size={18}/> Install on your phone <ArrowRight size={17}/></button>}</div>:
+  </>):!user?<div className="auth-view"><div className="intro-label">YOUR PRIVATE LEDGER</div><h1>Every chip.<br/>Accounted for.</h1><p>Sign in to host a cash game or reopen a saved table. Players can use their invite link without signing in.</p><form onSubmit={async e=>{e.preventDefault();if(!db)return;setLoading(true);setError('');const {error:e2}=await db.auth.signInWithOtp({email,options:{emailRedirectTo:location.origin+location.pathname}});setLoading(false);if(e2)setError(e2.message);else setEmailSent(true)}}><label htmlFor="field-0">Email address</label><input id="field-0" type="email" value={email} onChange={e=>{setEmail(e.target.value);setEmailSent(false)}} required autoComplete="email" placeholder="you@example.com"/><button className="primary-btn" disabled={loading}>{loading?'Sending…':emailSent?'Send another login link':'Sign in with email'} <ArrowRight size={17}/></button>{emailSent&&<div className="info-note"><Check size={17}/> Check your email for a secure sign-in link.</div>}</form><button className="outline-wide" type="button" onClick={startDemo}>Explore a sample table <ArrowRight size={17}/></button><p className="muted-detail">Read-only demo · No sign-in required</p><a className="learn-link" href="/landing.html">How Holdings works</a>{!standalone&&<button type="button" className="install-cta" onClick={()=>void requestInstall()}><Smartphone size={18}/> Install on your phone <ArrowRight size={17}/></button>}</div>:
   <>
    <main className="home-swipe-surface" onTouchStart={onHomeTouchStart} onTouchMove={onHomeTouchMove}
     onTouchEnd={onHomeTouchEnd} onTouchCancel={()=>{homeTouch.current=null;setHomeDragX(0)}}
@@ -713,6 +764,15 @@ function App(){
      <div className="section-head"><h2>Live tables <span>{liveGames.length}</span></h2><button className="small-action" onClick={()=>setSheet({kind:'game'})}><Plus size={16}/> New game</button></div>
      {liveGames.map(x=><button className="game-row" key={x.id} onClick={()=>void openGame(x)}><div className="game-icon">♠</div><div className="player-main"><strong>{x.title}</strong><span>{new Date(x.started_at).toLocaleDateString()} · {x.currency} · {x.stakes||'Cash game'}</span></div><span className="live-pill"><i/>Live</span><ChevronRight size={19}/></button>)}
      <div className="home-tools">
+      <details>
+       <summary>Account <ChevronRight size={18}/></summary>
+       <p className="subtle-copy">{user.email}</p>
+       <button className="outline-wide" onClick={async()=>{
+        if(!db)return;
+        const {error}=await db.auth.signOut({scope:'local'});
+        if(error)fail(error);
+       }}>Sign out on this device</button>
+      </details>
       <details open={backupOpen} onToggle={e=>setBackupOpen((e.currentTarget as HTMLDetailsElement).open)}>
        <summary>Backup &amp; recovery <ChevronRight size={18}/></summary>
        {user&&db&&<BackupRecovery db={db} ownerId={user.id}/>}
@@ -750,11 +810,11 @@ function App(){
    <nav className="bottom-nav" aria-label="Main navigation"><button className={section==='home'?'on':''} onClick={()=>changeHomeSection('home')}><Home size={22}/> Home</button><button className={section==='stats'?'on':''} onClick={()=>changeHomeSection('stats')}><TrendingUp size={22}/> Stats</button><button className={section==='history'?'on':''} onClick={()=>changeHomeSection('history')}><History size={22}/> History</button></nav>
   </>}
   {error&&<div role="alert" className="error-banner"><span>{error}</span><button aria-label="Dismiss error" onClick={()=>setError('')}><X size={18}/></button></div>}
-  {notice&&<div className="toast"><Check size={18}/>{notice}</div>}
-  {loading&&<div className="busy-badge"><LoaderCircle className="spin" size={16}/> Saving…</div>}
+  {notice&&<div className="toast" role="status"><Check size={18}/>{notice}</div>}
+  {loading&&!guestToken&&<div className="busy-badge"><LoaderCircle className="spin" size={16}/> {sheet.kind==='none'?'Loading…':'Saving…'}</div>}
   </div>
-  {sheet.kind!=='none'&&<div className="sheet-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget){setSheet({kind:'none'});setError('')}}}><div className="sheet" role="dialog" aria-modal="true"><div className="sheet-grab"/><div className="sheet-head"><h2>{sheet.kind==='game'?'New table':sheet.kind==='seat'?'Seat a player':sheet.kind==='player'?'Player photo':sheet.kind==='share'?'Invite players':sheet.kind==='ledger'?'Player ledger':sheet.kind==='export'?'Session summary':sheet.kind==='close'?'Close game':sheet.kind==='install'?'Install Holdings':sheet.kind==='remove'?'Remove completed game':sheet.kind==='void'?'Correct signed entry':sheet.kind==='buyin'?'Record buy-in':'Cash out'}</h2><button className="icon-control" onClick={()=>{setSheet({kind:'none'});setError('')}} aria-label="Close"><X size={20}/></button></div><div className="sheet-scroll">
-   {sheet.kind==='game'&&<form onSubmit={e=>{e.preventDefault();void createGame()}}><label>Table name</label><input value={title} onChange={e=>setTitle(e.target.value)} maxLength={100}/><div className="form-grid"><div><label>Stakes</label><input value={stakes} onChange={e=>setStakes(e.target.value)}/></div><div><label>Currency</label><input value={currency} onChange={e=>setCurrency(e.target.value)} maxLength={4}/></div></div><label>Standard buy-in</label><input type="number" min="0" step="0.01" value={buyin} onChange={e=>setBuyin(e.target.value)}/><button className="primary-btn" disabled={loading}>Create table <ArrowRight size={18}/></button></form>}
+  {sheet.kind!=='none'&&<div className="sheet-backdrop" onMouseDown={e=>{if(!busy.current&&e.target===e.currentTarget){setSheet({kind:'none'});setError('')}}}><div className="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title"><div className="sheet-grab"/><div className="sheet-head"><h2 id="sheet-title">{sheet.kind==='game'?'New table':sheet.kind==='seat'?'Seat a player':sheet.kind==='player'?'Player photo':sheet.kind==='share'?'Invite players':sheet.kind==='ledger'?'Player ledger':sheet.kind==='export'?'Session summary':sheet.kind==='close'?'Close game':sheet.kind==='install'?'Install Holdings':sheet.kind==='remove'?'Remove completed game':sheet.kind==='void'?'Correct signed entry':sheet.kind==='buyin'?'Record buy-in':'Cash out'}</h2><button className="icon-control" onClick={()=>{setSheet({kind:'none'});setError('')}} disabled={loading} aria-label="Close"><X size={20}/></button></div><div className="sheet-scroll">
+   {sheet.kind==='game'&&<form onSubmit={e=>{e.preventDefault();void createGame()}}><label htmlFor="field-1">Table name</label><input id="field-1" value={title} onChange={e=>setTitle(e.target.value)} maxLength={100}/><div className="form-grid"><div><label htmlFor="field-2">Stakes</label><input id="field-2" value={stakes} onChange={e=>setStakes(e.target.value)}/></div><div><label htmlFor="field-3">Currency</label><input id="field-3" value={currency} onChange={e=>setCurrency(e.target.value)} maxLength={4}/></div></div><label htmlFor="field-4">Standard buy-in</label><input id="field-4" type="number" min="0.01" required step="0.01" value={buyin} onChange={e=>setBuyin(e.target.value)}/><button className="primary-btn" disabled={loading}>Create table <ArrowRight size={18}/></button></form>}
    {sheet.kind==='seat'&&<form id="seat-first-buyin-form" className="seat-first-form" onSubmit={e=>{e.preventDefault();void seatWithFirstBuyin()}}>
       <p className="subtle-copy">Seat a player and record their first signed buy-in together.</p>
       <label>Existing player</label>
@@ -778,12 +838,10 @@ function App(){
         }}/>
       </div>}
       {!selectedProfile&&<>
-       <label>New player name</label>
-       <input value={playerName} maxLength={100} onChange={e=>{seatOpRef.current=null;setPlayerName(e.target.value)}} placeholder="Full name or nickname" autoComplete="off"/>
+       <label htmlFor="field-5">New player name</label><input id="field-5" value={playerName} maxLength={100} onChange={e=>{seatOpRef.current=null;setPlayerName(e.target.value)}} placeholder="Full name or nickname" autoComplete="off"/>
        <p className="seat-profile-tip">New player profiles are saved and reusable in future games.</p>
       </>}
-      <label>First buy-in ({curr})</label>
-      <input className="amount-input" type="number" inputMode="decimal" step="0.01" min="0.01"
+      <label htmlFor="field-6">First buy-in ({curr})</label><input id="field-6" className="amount-input" type="number" inputMode="decimal" step="0.01" min="0.01"
        value={amount} onChange={e=>{seatOpRef.current=null;setAmount(e.target.value)}} placeholder="0.00" required/>
       <div className="quick-amounts">{[1,2,3].map(n=>
        <button type="button" key={n} onClick={()=>{seatOpRef.current=null;setAmount(String(n*(game?.default_buyin_cents||10000)/100))}}>
@@ -792,7 +850,7 @@ function App(){
       </div>
       <label>Player signature</label>
       <p className="subtle-copy">The player signs to confirm the first buy-in amount. Seating requires an internet connection; offline queueing is available for later signed buy-ins and cash-outs.</p>
-      <SignaturePad key={'seat-'+(game?.id||'')} resetId={'seat-'+(game?.id||'')}
+      <SignaturePad key={'seat-'+(game?.id||'')} resetId={JSON.stringify([game?.id,selectedProfile,playerName,profiles.find(p=>p.id===selectedProfile)?.display_name,amount])}
        onChange={blob=>{seatOpRef.current=null;setSignatureBlob(blob)}}/>
     </form>}
     {sheet.kind==='player'&&<><p className="subtle-copy">Change {imageProfile?.display_name}'s profile photo. Pictures follow the player into future games.</p><input ref={photoRef} type="file" accept="image/*" capture={undefined} className="hidden-input" onChange={e=>{const f=e.target.files?.[0];if(f)void uploadAvatar(f)}}/><button className="menu-row" onClick={()=>photoRef.current?.click()}><ImagePlus size={22}/> Choose photo <ChevronRight size={18}/></button><button className="menu-row" onClick={()=>{if(photoRef.current){photoRef.current.setAttribute('capture','environment');photoRef.current.click();photoRef.current.removeAttribute('capture')}}}><Camera size={22}/> Take photo <ChevronRight size={18}/></button></>}
@@ -801,8 +859,7 @@ function App(){
    </>}
    {(sheet.kind==='buyin'||sheet.kind==='cashout')&&<form id="signed-ledger-form" onSubmit={e=>{e.preventDefault();void addTransaction(sheet.kind as 'buyin'|'cashout',sheet.seatId||'')}}>
       <p className="subtle-copy">{seats.find(s=>s.id===sheet.seatId)?.display_name_snapshot||''}</p>
-      <label>{sheet.kind==='buyin'?'Buy-in amount':'Final stack'} ({curr})</label>
-      <input className="amount-input" type="number" inputMode="decimal" step="0.01" min="0" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="0.00" required/>
+      <label htmlFor="field-7">{sheet.kind==='buyin'?'Buy-in amount':'Final stack'} ({curr})</label><input id="field-7" className="amount-input" type="number" inputMode="decimal" step="0.01" min="0" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="0.00" required/>
       {sheet.kind==='buyin'&&<div className="quick-amounts">{[1,2,3].map(n=><button type="button" key={n} onClick={()=>setAmount(String(n*(game?.default_buyin_cents||10000)/100))}>{fmt(n*(game?.default_buyin_cents||10000),curr)}</button>)}</div>}
       {sheet.kind==='cashout'&&<div className="cashout-preview">
         {(()=>{
@@ -822,7 +879,7 @@ function App(){
        </div>}
       <label>Player signature for verification</label>
       <p className="subtle-copy">The player signs to acknowledge this recorded amount. It is not proof of legal identity.</p>
-      <SignaturePad key={(sheet.kind||'')+'-'+(sheet.seatId||'')} onChange={setSignatureBlob} resetId={(sheet.kind||'')+'-'+(sheet.seatId||'')}/>
+      <SignaturePad key={(sheet.kind||'')+'-'+(sheet.seatId||'')} onChange={setSignatureBlob} resetId={JSON.stringify([sheet.kind,sheet.seatId,amount])}/>
     </form>}
     {sheet.kind==='ledger'&&<div className="ledger-audit">
       <p className="subtle-copy">Signed transactions remain in the audit trail even if a buy-in or cash-out is voided.</p>
@@ -838,7 +895,7 @@ function App(){
       {!ledger.some(t=>t.seat_id===sheet.seatId)&&<p className="subtle-copy">No transactions recorded.</p>}
     </div>}
     {sheet.kind==='export'&&<>
-      <p className="subtle-copy">Player profits, losses and the exact transfers to settle this table.</p>
+      <p className="subtle-copy">{settlement.ready?'Player results and suggested transfers.':'Check the bank difference before settling. Transfers are withheld.'}</p>
       {game?.status==='closed'&&settlement.ready&&<button className="primary-btn" onClick={()=>void shareSettlementImage()}><Share2 size={18}/> Share settlement image</button>}
       <textarea className="export-text" readOnly value={summaryText} onClick={e=>e.currentTarget.select()}/>
       <button className="primary-btn" onClick={async()=>{try{await navigator.clipboard.writeText(summaryText);noticeNow('Summary copied')}catch(e){fail(e)}}}><Copy size={18}/> Copy summary</button>

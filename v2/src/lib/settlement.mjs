@@ -5,8 +5,13 @@
  */
 export function calculateSettlement(seats, transactions) {
   const live = transactions.filter(t => !(t.voided || t.voided_at));
+  const bySeat = new Map();
+  for (const entry of live) {
+    if (!bySeat.has(entry.seat_id)) bySeat.set(entry.seat_id, []);
+    bySeat.get(entry.seat_id).push(entry);
+  }
   const players = seats.map(seat => {
-    const tx = live.filter(t => t.seat_id === seat.id);
+    const tx = bySeat.get(seat.id) || [];
     const buyin = tx.filter(t => t.kind === 'buyin').reduce((n, t) => n + Number(t.amount_cents), 0);
     const cashedOut = tx.filter(t => t.kind === 'cashout').length > 0;
     const cashout = tx.filter(t => t.kind === 'cashout').reduce((n, t) => n + Number(t.amount_cents), 0);
@@ -20,7 +25,7 @@ export function calculateSettlement(seats, transactions) {
   const debtors = players.filter(p => p.net !== null && p.net < 0).map(p => ({name:p.name, rem:-p.net})).sort((a,b) => b.rem - a.rem || a.name.localeCompare(b.name));
   const creditors = players.filter(p => p.net !== null && p.net > 0).map(p => ({name:p.name, rem:p.net})).sort((a,b) => b.rem - a.rem || a.name.localeCompare(b.name));
   const transfers = [];
-  if (allOut) {
+  if (allOut && discrepancy === 0) {
     let i = 0, j = 0;
     while (i < debtors.length && j < creditors.length) {
       const amount = Math.min(debtors[i].rem, creditors[j].rem);
@@ -48,7 +53,7 @@ export function exportSummary(game, calculation) {
     '', 'SETTLEMENT — '+calculation.transfers.length+' transfer(s)',
     ...(calculation.allOut && calculation.transfers.length
       ? calculation.transfers.map(t=>'  '+t.from+' pays '+t.to+': '+fmt(t.amount))
-      : [calculation.allOut?'  No transfers required':'  Available after everyone cashes out']),
+      : [calculation.ready?'  No transfers required':calculation.allOut?'  Reconcile the bank before settling':'  Available after everyone cashes out']),
     '', 'STATUS: '+String(game.status === 'closed'?'CLOSED':calculation.ready?'READY TO CLOSE':'NOT FINAL'),
   ];
   return lines.join('\n');

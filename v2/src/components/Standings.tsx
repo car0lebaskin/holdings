@@ -47,10 +47,12 @@ export function Standings({games,seats,transactions,loading=false}:{games:Game[]
  if(!games.length)return <div className="empty-frame"><TrendingUp size={29}/><h3>No games recorded</h3><p>Graphs and lifetime P&L will appear as your tables accumulate results.</p></div>;
 
  const byCurrency=new Map<string,{game:Game;items:{key:string;name:string;net:number;buyin:number}[]}[]>();
+ let unmatched=0;
  for(const game of closed){
   const local=seats.filter(s=>s.game_id===game.id);
   const tx=transactions.filter(t=>t.game_id===game.id);
   const result=calculateSettlement(local,tx);
+  if(!result.ready){unmatched++;continue}
   const items=result.players.filter((p:{buyin:number;net:number|null})=>p.buyin>0&&p.net!==null).map((p:{id:string;name:string;net:number;buyin:number})=>{
    const seat=local.find(s=>s.id===p.id);
    return {key:seat?.profile_id||p.id,name:p.name,net:p.net,buyin:p.buyin};
@@ -59,6 +61,7 @@ export function Standings({games,seats,transactions,loading=false}:{games:Game[]
   current.push({game,items});byCurrency.set(game.currency,current);
  }
  return <div className="standings-page">
+  {unmatched>0&&<p className="info-note">{unmatched} incomplete or unbalanced session(s) excluded from lifetime results.</p>}
   <div className="stats-overview">
    <div><span>Completed</span><strong>{closed.length}</strong></div>
    <div><span>Active</span><strong>{live.length}</strong></div>

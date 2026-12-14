@@ -44,3 +44,16 @@ The original `main` app and Google Sheet have not been modified. This branch has
 3. Test full recovery and periodic independent backup delivery before calling the data protection system complete.
 4. Security review of the anonymous read RPC, link expiry and rate limiting; Supabase security advisors still report privileged callable functions and leaked-password protection settings.
 5. Reconcile and migrate historical Google Sheets records before any production cutover.
+
+## App and landing page checks
+
+Build from `v2` with `npm ci && npm run build`. Serve the resulting `dist` directory. The app remains at `/`, the marketing page is at `/landing.html`, and player invites retain `/#join=…`. The landing page is a Vite entry and shares settlement arithmetic with the app.
+
+For an isolated browser check, install Python Playwright and Chromium. Run the following in a disposable checkout because it replaces the local build with a mock configuration. Never deploy that build.
+
+```sh
+VITE_SUPABASE_URL=https://example.supabase.co VITE_SUPABASE_PUBLISHABLE_KEY=mock npm run build
+python tests/browser_smoke.py
+```
+
+The script intercepts browser requests and uses synthetic profiles, signatures, session data and ledger entries. Set `CHROMIUM_PATH` to use an existing Chromium executable. Real email delivery, storage permissions, database policies and cross-device subscriptions require separate integration testing.

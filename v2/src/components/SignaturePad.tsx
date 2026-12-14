@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState,type PointerEvent} from 'react';
+import {useLayoutEffect,useRef,useState,type PointerEvent} from 'react';
 import {RotateCcw} from 'lucide-react';
 
 export function SignaturePad({onChange,resetId}:{onChange:(blob:Blob|null)=>void;resetId:string}){
@@ -9,7 +9,7 @@ export function SignaturePad({onChange,resetId}:{onChange:(blob:Blob|null)=>void
  const [hasInk,setHasInk]=useState(false);
  const [ready,setReady]=useState(false);
 
- useEffect(()=>{
+ useLayoutEffect(()=>{
   const canvas=ref.current;if(!canvas)return;
   const ratio=Math.min(window.devicePixelRatio||1,3);
   const width=Math.max(220,canvas.getBoundingClientRect().width);
@@ -24,11 +24,16 @@ export function SignaturePad({onChange,resetId}:{onChange:(blob:Blob|null)=>void
   revision.current++;
   drawing.current=false;ink.current=false;
   setHasInk(false);setReady(false);
+  onChange(null);
+  // Ignore late PNG callbacks after a player, amount or sheet change.
+  return ()=>{revision.current++};
  },[resetId]);
 
  function point(e:PointerEvent<HTMLCanvasElement>){
   const rect=e.currentTarget.getBoundingClientRect();
-  return {x:e.clientX-rect.left,y:e.clientY-rect.top};
+  const scale=e.currentTarget.getContext('2d')?.getTransform().a||1;
+  return {x:(e.clientX-rect.left)*e.currentTarget.width/rect.width/scale,
+          y:(e.clientY-rect.top)*e.currentTarget.height/rect.height/scale};
  }
  function down(e:PointerEvent<HTMLCanvasElement>){
   e.preventDefault();
